@@ -21,6 +21,10 @@
 #include <iostream>
 #include <ctime>
 #include <format>
+#include <chrono>
+#include <random>
+#include <thread>
+#include <vector>
 
 using namespace fbx::xkit;
 using namespace fbx::shared;
@@ -50,6 +54,71 @@ static const char* currentUser() {
     return u ? u : "user";
 }
 
+// ── Matrix rain (a background to choose in Settings) ──────────────────────────
+
+namespace rain {
+constexpr int kCols = 56, kRows = 32;
+constexpr char kChars[] = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz@#$%&*!|";
+using Grid = std::vector<std::vector<std::shared_ptr<TextWidget>>>;
+
+static std::shared_ptr<Widget> build(Grid& grid) {
+    grid.assign(kRows, {});
+    std::vector<std::shared_ptr<Widget>> rows;
+    for (auto& cells : grid) {
+        std::vector<std::shared_ptr<Widget>> row;
+        for (int c = 0; c < kCols; ++c) {
+            cells.push_back(std::make_shared<TextWidget>(" ", 22.0f));
+            auto box = std::make_shared<ContainerWidget>(cells.back());
+            box->setFixedSize(34.0f, 34.0f);
+            row.push_back(box);
+        }
+        auto r = std::make_shared<FlexRow>(row);
+        r->setGap(0.0f);
+        rows.push_back(r);
+    }
+    auto col = std::make_shared<FlexColumn>(rows);
+    col->setGap(0.0f);
+    return col;
+}
+
+struct Drop { float head; float speed; int trail; };
+
+// One step, on the UI thread.
+static void step(Grid& grid, std::vector<Drop>& drops, std::mt19937& rng) {
+    std::uniform_int_distribution<int> ch(0, static_cast<int>(sizeof(kChars)) - 2);
+    for (int c = 0; c < kCols; ++c) {
+        Drop& d = drops[static_cast<size_t>(c)];
+        d.head += d.speed;
+        if (d.head >= kRows) d.head -= kRows;
+        for (int r = 0; r < kRows; ++r) {
+            const int dist = (static_cast<int>(d.head) - r + kRows) % kRows;
+            auto& cell = grid[static_cast<size_t>(r)][static_cast<size_t>(c)];
+            if (dist > d.trail) {
+                if (cell->text() != " ") cell->setText(" ");
+                continue;
+            }
+            const float t = 1.0f - static_cast<float>(dist) / static_cast<float>(d.trail + 1);
+            if (dist == 0) cell->setText(std::string(1, kChars[ch(rng)]));
+            cell->setColor(dist == 0 ? Color{0.85f, 1.0f, 0.85f, 1.0f} : Color{0.0f, 0.65f * t + 0.05f, 0.08f * t, 1.0f});
+        }
+    }
+}
+
+static void start(std::shared_ptr<Grid> grid) {
+    auto rng = std::make_shared<std::mt19937>(std::random_device{}());
+    auto drops = std::make_shared<std::vector<Drop>>();
+    std::uniform_real_distribution<float> speed(0.4f, 1.0f), head(0.0f, kRows - 1.0f);
+    std::uniform_int_distribution<int> trail(5, 14);
+    for (int c = 0; c < kCols; ++c) drops->push_back({head(*rng), speed(*rng), trail(*rng)});
+    std::thread([grid, drops, rng] {
+        while (true) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(100));
+            XApplication::post([grid, drops, rng] { step(*grid, *drops, *rng); });
+        }
+    }).detach();
+}
+}  // namespace rain
+
 // ── App ─────────────────────────────────────────────────────────────────────────
 
 int main(int /*argc*/, char** /*argv*/) {
@@ -71,6 +140,9 @@ int main(int /*argc*/, char** /*argv*/) {
     // ── Password field ────────────────────────────────────────────────────────
     auto pw_input = std::make_shared<TextInputWidget>("");
     pw_input->setFixedSize(280.0f, 40.0f);
+    pw_input->setPlaceholder("password");
+    pw_input->setPasswordMode(true);
+    pw_input->setAutofocus(true);
 
     // ── Status label (empty until auth attempted) ─────────────────────────────
     auto status_w = std::make_shared<TextWidget>("", 14.0f);
@@ -133,7 +205,7 @@ int main(int /*argc*/, char** /*argv*/) {
                 [wallpaper_slot](const XBusMessage& resp) {
                     WallpaperSetRequest r{};
                     std::memcpy(&r, resp.payload_, sizeof(r));
-                    if (r.path_[0]) {
+                    if (r.path_[0] && wallpaper_slot->children().empty()) {
                         static const ImageFitMode kFitMap[] = {
                             ImageFitMode::Cover, ImageFitMode::Contain,
                             ImageFitMode::Stretch, ImageFitMode::Center
@@ -159,15 +231,31 @@ int main(int /*argc*/, char** /*argv*/) {
                           nullptr);
             }
 
-            // Clock update timer (~1 Hz via KeyPress fabrication is too heavy;
-            // use a broadcast subscription polling trick: update on any incoming msg).
-            // Simpler: subscribe to broadcast and update clock on each frame.
-            xbus.OnBroadcast([clock_w, date_w](const XBusMessage& msg) {
-                // Update clock on any broadcast (runs on each compositor tick)
-                clock_w->setText(currentTime());
-                date_w->setText(currentDate());
-                (void)msg;
-            });
+            // The clock (it only moved when a broadcast happened by).
+            std::thread([clock_w, date_w] {
+                while (true) {
+                    std::this_thread::sleep_for(std::chrono::seconds(1));
+                    XApplication::post([clock_w, date_w] {
+                        if (const std::string t = currentTime(); t != clock_w->text()) {
+                            clock_w->setText(t);
+                            date_w->setText(currentDate());
+                        }
+                    });
+                }
+            }).detach();
+
+            // Behind it: the wallpaper, or rain.
+            xbus.Call("com.freebsdx.ScreenLock", static_cast<uint32_t>(ScreenLockOpcode::GetPolicy), {},
+                [wallpaper_slot](const XBusMessage& resp) {
+                    ScreenLockPolicy p{};
+                    std::memcpy(&p, resp.payload_, sizeof(p));
+                    if (p.background_ != 2) return;
+                    auto grid = std::make_shared<rain::Grid>();
+                    auto w = rain::build(*grid);
+                    wallpaper_slot->clearChildren();
+                    wallpaper_slot->addChild(w);
+                    rain::start(grid);
+                });
 
             // Wire unlock button
             auto do_unlock = [&xbus, pw_input, status_w, unlock_btn]() {
@@ -183,7 +271,7 @@ int main(int /*argc*/, char** /*argv*/) {
                 xbus.Call("com.freebsdx.Lock",
                           static_cast<uint32_t>(LockOpcode::Unlock),
                           {reinterpret_cast<const uint8_t*>(&req), sizeof(req)},
-                          [status_w](const XBusMessage& resp) {
+                          [status_w, pw_input](const XBusMessage& resp) {
                               LockState st{};
                               std::memcpy(&st, resp.payload_, sizeof(st));
                               if (st.locked_ == 0) {
@@ -191,13 +279,12 @@ int main(int /*argc*/, char** /*argv*/) {
                                   std::exit(0);
                               } else {
                                   status_w->setText("Incorrect password");
+                                  pw_input->setText("");
                               }
                           });
             };
 
-            // Rewire button now that we have xbus in scope
-            *unlock_btn = ButtonWidget(unlock_btn->child(), [do_unlock]() {
-                do_unlock();
-            });
+            pw_input->setOnSubmit([do_unlock](const std::string&) { do_unlock(); });
+            unlock_btn->setOnPressed(do_unlock);
         }, /*transparent_bg=*/false, /*shell_surface_id=*/fbx::shared::kLockSurfaceId);
 }
