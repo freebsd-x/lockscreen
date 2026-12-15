@@ -1,0 +1,15 @@
+# Copy to .github/workflows/ci.yml in a FreeBSD-X repo: each push or pull
+# request runs the manifest's CI with this repo at the commit pushed.
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  ci:
+    uses: freebsd-x/manifest/.github/workflows/ci.yml@main
+    with:
+      repo: ${{ github.event.repository.name }}
+      sha: ${{ github.sha }}
