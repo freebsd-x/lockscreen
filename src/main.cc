@@ -155,8 +155,14 @@ int main(int /*argc*/, char** /*argv*/) {
     auto unlock_btn = std::make_shared<ButtonWidget>(unlock_btn_label, [](){});
 
     // ── Layout ────────────────────────────────────────────────────────────────
+    // What rings, with its buttons, above the clock (com.freebsdx.Clock).
+    auto ring_col = std::make_shared<FlexColumn>();
+    ring_col->setCrossAxisAlignment(CrossAxisAlignment::Center);
+    ring_col->setGap(10.0f);
+
     auto center_col = std::make_shared<FlexColumn>(
         std::vector<std::shared_ptr<Widget>>{
+            ring_col,
             clock_w,
             std::make_shared<Spacer>(0, 4),
             date_w,
@@ -195,7 +201,7 @@ int main(int /*argc*/, char** /*argv*/) {
 
     return XApplication::Run(root, "/tmp/freebsdx.sock",
                               /*sandboxed=*/false, /*is_shell=*/true,
-        [clock_w, date_w, pw_input, status_w, unlock_btn,
+        [clock_w, date_w, pw_input, status_w, unlock_btn, ring_col,
          wallpaper_slot](XBusClient& xbus) {
             XApplication::setTitle("Lock Screen");
 
@@ -230,6 +236,38 @@ int main(int /*argc*/, char** /*argv*/) {
                           {reinterpret_cast<const uint8_t*>(reg.payload_), 0},
                           nullptr);
             }
+
+            auto see_ringing = [&xbus, ring_col] {
+                xbus.Call("com.freebsdx.Clock", static_cast<uint32_t>(ClockOpcode::Ringing), {}, [&xbus, ring_col](const XBusMessage& m) {
+                    ClockRinging r{};
+                    std::memcpy(&r, m.payload_, sizeof(r));
+                    ring_col->clearChildren();
+                    if (r.count_) {
+                        r.first_.label_[sizeof(r.first_.label_) - 1] = '\0';
+                        const bool timer = r.first_.kind_ == ClockKind::Timer;
+                        auto what = std::make_shared<TextWidget>(r.first_.label_[0] ? std::string(r.first_.label_) : timer ? "Time's up" : "Alarm", 24.0f);
+                        what->setColor(Color{1.0f, 0.86f, 0.5f, 1.0f});
+                        auto button = [&](const char* text, ClockAction a) {
+                            auto b = std::make_shared<ButtonWidget>(std::make_shared<TextWidget>(text, 16.0f), [&xbus, id = r.first_.id_, a] {
+                                const ClockAct q{id, a};
+                                xbus.Call("com.freebsdx.Clock", static_cast<uint32_t>(ClockOpcode::Act), {reinterpret_cast<const uint8_t*>(&q), sizeof(q)}, nullptr);
+                            });
+                            b->setPadding(12.0f);
+                            return b;
+                        };
+                        auto buttons = std::make_shared<FlexRow>(std::vector<std::shared_ptr<Widget>>{button("Snooze 10 min", ClockAction::Snooze), button("Stop", ClockAction::Stop)});
+                        buttons->setGap(12.0f);
+                        ring_col->addChild(what);
+                        ring_col->addChild(buttons);
+                        ring_col->addChild(std::make_shared<Spacer>(0, 32));
+                    }
+                    XApplication::requestFrame();
+                });
+            };
+            xbus.OnBroadcast([see_ringing](const XBusMessage& m) {
+                if (std::strncmp(m.service_name_, "com.freebsdx.Clock", sizeof(m.service_name_)) == 0) see_ringing();
+            });
+            see_ringing();
 
             // The clock (it only moved when a broadcast happened by).
             std::thread([clock_w, date_w] {
