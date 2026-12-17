@@ -36,8 +36,8 @@ static std::string currentTime() {
     std::tm tm{};
     ::localtime_r(&t, &tm);
     char buf[32];
-    std::strftime(buf, sizeof(buf), "%H:%M", &tm);
-    return buf;
+    std::strftime(buf, sizeof(buf), XApplication::hour12() ? "%I:%M" : "%H:%M", &tm);
+    return buf[0] == '0' && XApplication::hour12() ? buf + 1 : buf;
 }
 
 static std::string currentDate() {
