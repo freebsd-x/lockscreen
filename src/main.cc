@@ -15,6 +15,8 @@
 // and the password, with Sleep in the corner. Esc, or a minute of nothing, lowers it.
 
 #include "xkit/widget.h"
+#include "xkit/translator.h"
+#include "xkit/local_time.h"
 #include "xkit/application.h"
 #include "xkit/xbus_client.h"
 #include "xkit/sign_in.h"
@@ -51,9 +53,7 @@ static std::string currentDate() {
     std::time_t t = std::time(nullptr);
     std::tm tm{};
     ::localtime_r(&t, &tm);
-    char buf[64];
-    std::strftime(buf, sizeof(buf), "%A, %B %e", &tm);
-    return buf;
+        return localTime(tm, "%A, %B %e", kMonthDay | kWeekday, XApplication::hour12());
 }
 
 static const char* currentUser() {
@@ -212,18 +212,18 @@ int main(int /*argc*/, char** /*argv*/) {
     lk->small_clock = text(currentTime(), 20.0f, kSoft);
     lk->password = std::make_shared<Password>([lk = lk.get()](const std::string& pw) { if (lk->unlock) lk->unlock(pw); });
     auto name = text(fullName(), 28.0f);
-    auto auth = std::make_shared<FlexColumn>(Widgets{face(currentUser(), fullName(), 168), std::make_shared<Spacer>(0, 6), name, text("Locked", 14.0f, kSoft),
+    auto auth = std::make_shared<FlexColumn>(Widgets{face(currentUser(), fullName(), 168), std::make_shared<Spacer>(0, 6), name, text(tr("Locked"), 14.0f, kSoft),
                                                      std::make_shared<Spacer>(0, 14), lk->password->all});
     auth->setGap(6.0f);
     auth->setCrossAxisAlignment(CrossAxisAlignment::Center);
     auth->setMainAxisAlignment(MainAxisAlignment::Center);
     lk->auth = auth;
     // Switch user: shown if this desktop can (xsessiond's, several on a seat).
-    lk->switch_user = wideButton(ICON_SWAP, "Switch user", [] {
+    lk->switch_user = wideButton(ICON_SWAP, tr("Switch user"), [] {
         if (g_xbus) g_xbus->Call("com.freebsdx.Session", static_cast<uint32_t>(DesktopSessionOpcode::SwitchUser), {}, nullptr);
     });
     lk->switch_user->setVisibility(false);
-    auto sleep = std::make_shared<FlexRow>(Widgets{lk->small_clock, lk->switch_user, wideButton(ICON_SLEEP, "Sleep", [] {
+    auto sleep = std::make_shared<FlexRow>(Widgets{lk->small_clock, lk->switch_user, wideButton(ICON_SLEEP, tr("Sleep"), [] {
         if (g_xbus) g_xbus->Call("com.freebsdx.Power", static_cast<uint32_t>(PowerOpcode::Suspend), {}, nullptr);
     })});
     sleep->setGap(18.0f);
@@ -267,7 +267,7 @@ int main(int /*argc*/, char** /*argv*/) {
     return XApplication::Run(root, "/tmp/freebsdx.sock",
                               /*sandboxed=*/false, /*is_shell=*/true,
         [lk, wallpaper_slot](XBusClient& xbus) {
-            XApplication::setTitle("Lock Screen");
+            XApplication::setTitle(tr("Lock Screen"));
             g_xbus = &xbus;
 
             // Load wallpaper from server config
@@ -307,9 +307,9 @@ int main(int /*argc*/, char** /*argv*/) {
                     if (r.count_) {
                         r.first_.label_[sizeof(r.first_.label_) - 1] = '\0';
                         const bool timer = r.first_.kind_ == ClockKind::Timer;
-                        auto what = std::make_shared<TextWidget>(r.first_.label_[0] ? std::string(r.first_.label_) : timer ? "Time's up" : "Alarm", 24.0f);
+                        auto what = std::make_shared<TextWidget>(r.first_.label_[0] ? std::string(r.first_.label_) : tr(timer ? "Time's up" : "Alarm"), 24.0f);
                         what->setColor(Color{1.0f, 0.86f, 0.5f, 1.0f});
-                        auto button = [&](const char* text, ClockAction a) {
+                        auto button = [&](const std::string& text, ClockAction a) {
                             auto b = std::make_shared<ButtonWidget>(std::make_shared<TextWidget>(text, 16.0f), [&xbus, id = r.first_.id_, a] {
                                 const ClockAct q{id, a};
                                 xbus.Call("com.freebsdx.Clock", static_cast<uint32_t>(ClockOpcode::Act), {reinterpret_cast<const uint8_t*>(&q), sizeof(q)}, nullptr);
@@ -317,7 +317,7 @@ int main(int /*argc*/, char** /*argv*/) {
                             b->setPadding(12.0f);
                             return b;
                         };
-                        auto buttons = std::make_shared<FlexRow>(std::vector<std::shared_ptr<Widget>>{button("Snooze 10 min", ClockAction::Snooze), button("Stop", ClockAction::Stop)});
+                        auto buttons = std::make_shared<FlexRow>(std::vector<std::shared_ptr<Widget>>{button(tr("Snooze 10 min"), ClockAction::Snooze), button(tr("Stop"), ClockAction::Stop)});
                         buttons->setGap(12.0f);
                         ring_col->addChild(what);
                         ring_col->addChild(buttons);
@@ -339,14 +339,14 @@ int main(int /*argc*/, char** /*argv*/) {
                     std::memcpy(&n, m.payload_, sizeof(n));
                     const int dbm = n.signal_strength_;
                     lk->wifi->setText(!n.is_connected_ ? "" : !n.wifi_ ? ICON_NETWORK : dbm >= -55 ? ICON_WIFI : dbm >= -67 ? ICON_WIFI_3 : dbm >= -78 ? ICON_WIFI_2 : ICON_WIFI_1);
-                    lk->wifi->setAccessibilityLabel(n.is_connected_ ? "Connected" : "Not connected");
+                    lk->wifi->setAccessibilityLabel(tr(n.is_connected_ ? "Connected" : "Not connected"));
                     XApplication::requestFrame();
                 });
                 xbus.Call("com.freebsdx.Notification", static_cast<uint32_t>(NotificationOpcode::ListAll), {}, [lk](const XBusMessage& m) {
                     NotificationCount c{};
                     std::memcpy(&c, m.payload_, sizeof(c));
                     lk->notices->setText(c.unseen_ ? std::string(ICON_BELL) + " " + std::to_string(c.unseen_) : "");
-                    lk->notices->setAccessibilityLabel(c.unseen_ ? std::to_string(c.unseen_) + " new notifications" : "");
+                    lk->notices->setAccessibilityLabel(c.unseen_ ? trf("{0} new notifications", {std::to_string(c.unseen_)}) : std::string());
                     XApplication::requestFrame();
                 });   // (its list, the descriptor, isn't taken: it's closed unread)
             };
@@ -398,7 +398,7 @@ int main(int /*argc*/, char** /*argv*/) {
                     LockState st{};
                     std::memcpy(&st, resp.payload_, sizeof(st));
                     if (st.locked_ == 0) std::exit(0);   // authenticated: LockService ends us anyway
-                    lk->password->refused(st.locked_out_ ? "Too many tries" : "That password isn't right", st.retry_after_s_);
+                    lk->password->refused(tr(st.locked_out_ ? "Too many tries" : "That password isn't right"), st.retry_after_s_);
                 });
                 ::explicit_bzero(req.password_, sizeof(req.password_));
             };
