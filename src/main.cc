@@ -146,7 +146,7 @@ XBusClient* g_xbus = nullptr;   // (the UI thread's)
 struct Lock {
     std::shared_ptr<TextWidget> clock, date, small_clock;
     std::shared_ptr<TextWidget> wifi, battery, notices;
-    std::shared_ptr<Widget> curtain, curtain_hit, status, auth, sleep;
+    std::shared_ptr<Widget> curtain, curtain_hit, status, auth, sleep, switch_user;
     std::shared_ptr<FlexColumn> ring_col;
     std::shared_ptr<Password> password;
     std::function<void(const std::string&)> unlock;   // (set once connected)
@@ -218,7 +218,12 @@ int main(int /*argc*/, char** /*argv*/) {
     auth->setCrossAxisAlignment(CrossAxisAlignment::Center);
     auth->setMainAxisAlignment(MainAxisAlignment::Center);
     lk->auth = auth;
-    auto sleep = std::make_shared<FlexRow>(Widgets{lk->small_clock, wideButton(ICON_SLEEP, "Sleep", [] {
+    // Switch user: shown if this desktop can (xsessiond's, several on a seat).
+    lk->switch_user = wideButton(ICON_SWAP, "Switch user", [] {
+        if (g_xbus) g_xbus->Call("com.freebsdx.Session", static_cast<uint32_t>(DesktopSessionOpcode::SwitchUser), {}, nullptr);
+    });
+    lk->switch_user->setVisibility(false);
+    auto sleep = std::make_shared<FlexRow>(Widgets{lk->small_clock, lk->switch_user, wideButton(ICON_SLEEP, "Sleep", [] {
         if (g_xbus) g_xbus->Call("com.freebsdx.Power", static_cast<uint32_t>(PowerOpcode::Suspend), {}, nullptr);
     })});
     sleep->setGap(18.0f);
@@ -286,6 +291,12 @@ int main(int /*argc*/, char** /*argv*/) {
 
             // Register with LockService — compositor starts exclusive routing
             xbus.Call("com.freebsdx.Lock", static_cast<uint32_t>(LockOpcode::Register), {}, nullptr);
+            xbus.Call("com.freebsdx.Session", static_cast<uint32_t>(DesktopSessionOpcode::Info), {}, [lk](const XBusMessage& m) {
+                DesktopSessionInfo i{};
+                std::memcpy(&i, m.payload_, sizeof(i));
+                lk->switch_user->setVisibility(i.can_switch_ != 0);
+                XApplication::requestFrame();
+            });
 
             auto ring_col = lk->ring_col;
             auto see_ringing = [&xbus, ring_col] {
