@@ -34,6 +34,7 @@
 #include <thread>
 #include <vector>
 #include <pwd.h>
+#include <unistd.h>
 
 using namespace fbx::xkit;
 using namespace fbx::shared;
@@ -402,7 +403,7 @@ int main(int /*argc*/, char** /*argv*/) {
                           {reinterpret_cast<const uint8_t*>(&req), sizeof(req)}, [lk](const XBusMessage& resp) {
                     LockState st{};
                     std::memcpy(&st, resp.payload_, sizeof(st));
-                    if (st.locked_ == 0) std::exit(0);   // authenticated: LockService ends us anyway
+                    if (st.locked_ == 0) ::_exit(0);   // authenticated: LockService ends us anyway. (Not exit(): threads still run)
                     lk->password->refused(tr(st.locked_out_ ? "Too many tries" : "That password isn't right"), st.retry_after_s_);
                 });
                 ::explicit_bzero(req.password_, sizeof(req.password_));
