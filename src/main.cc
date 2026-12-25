@@ -180,12 +180,17 @@ std::shared_ptr<Widget> anchored(std::shared_ptr<Widget> w, StackAnchor a, float
 }
 }  // namespace
 
+// Over the wallpaper, in either theme (as the desktop's icons): a dark veil over it and
+// light words on that; an alarm in amber. The clock, the name and the falling letters keep
+// their display sizes and colours.
+constexpr Color kNoWallpaper{0.04f, 0.04f, 0.06f, 1.0f}, kScrim{0.0f, 0.0f, 0.0f, 0.40f}, kAlarm{1.0f, 0.86f, 0.5f, 1.0f};
+
 int main(int /*argc*/, char** /*argv*/) {
     auto lk = std::make_shared<Lock>();
 
     // ── The curtain: time, date ────────────────────────────────────────────────
     lk->clock = text(currentTime(), 112.0f);
-    lk->date = text(currentDate(), 24.0f, kSoft);
+    lk->date = text(currentDate(), textSize(TextRole::LargeTitle), kSoft);
     lk->ring_col = std::make_shared<FlexColumn>();
     lk->ring_col->setCrossAxisAlignment(CrossAxisAlignment::Center);
     lk->ring_col->setGap(10.0f);
@@ -200,19 +205,19 @@ int main(int /*argc*/, char** /*argv*/) {
     lk->curtain_hit = std::make_shared<GestureDetectorWidget>(hit_area, [lk](float, float) { lk->lift(); }, [lk](float, float dy) { if (dy < -4) lk->lift(); });
 
     // How the computer is: Wi-Fi, battery, notices (a number, nothing of what they say).
-    lk->wifi = text("", 20.0f);
-    lk->battery = text("", 16.0f);
-    lk->notices = text("", 16.0f);
+    lk->wifi = text("", textSize(TextRole::Title));
+    lk->battery = text("", textSize(TextRole::Subtitle));
+    lk->notices = text("", textSize(TextRole::Subtitle));
     auto status = std::make_shared<FlexRow>(Widgets{lk->notices, lk->wifi, lk->battery});
     status->setGap(18.0f);
     status->setCrossAxisAlignment(CrossAxisAlignment::Center);
     lk->status = anchored(status, StackAnchor::BottomRight, 0, 36, 30, 0);
 
     // ── Lifted: the name, the picture, the password ───────────────────────────
-    lk->small_clock = text(currentTime(), 20.0f, kSoft);
+    lk->small_clock = text(currentTime(), textSize(TextRole::Title), kSoft);
     lk->password = std::make_shared<Password>([lk = lk.get()](const std::string& pw) { if (lk->unlock) lk->unlock(pw); });
     auto name = text(fullName(), 28.0f);
-    auto auth = std::make_shared<FlexColumn>(Widgets{face(currentUser(), fullName(), 168), std::make_shared<Spacer>(0, 6), name, text(tr("Locked"), 14.0f, kSoft),
+    auto auth = std::make_shared<FlexColumn>(Widgets{face(currentUser(), fullName(), 168), std::make_shared<Spacer>(0, 6), name, text(tr("Locked"), textSize(TextRole::Subtitle), kSoft),
                                                      std::make_shared<Spacer>(0, 14), lk->password->all});
     auth->setGap(6.0f);
     auth->setCrossAxisAlignment(CrossAxisAlignment::Center);
@@ -234,12 +239,12 @@ int main(int /*argc*/, char** /*argv*/) {
 
     // Background: dark fallback + wallpaper slot + scrim
     auto wallpaper_bg = std::make_shared<ContainerWidget>(nullptr);
-    wallpaper_bg->setBackgroundColor(Color{0.04f, 0.04f, 0.06f, 1.0f});
+    wallpaper_bg->setBackgroundColor(kNoWallpaper);
     wallpaper_bg->setFixedSize(10000.0f, 10000.0f);
     auto wallpaper_slot = std::make_shared<FlexColumn>(Widgets{});
     wallpaper_slot->setFixedSize(10000.0f, 10000.0f);
     auto scrim = std::make_shared<ContainerWidget>(nullptr);
-    scrim->setBackgroundColor(Color{0.0f, 0.0f, 0.0f, 0.40f});
+    scrim->setBackgroundColor(kScrim);
     scrim->setFixedSize(10000.0f, 10000.0f);
 
     auto ringing = std::make_shared<FlexColumn>(Widgets{lk->ring_col, std::make_shared<Spacer>(0, 760)});   // (at the top)
@@ -307,10 +312,10 @@ int main(int /*argc*/, char** /*argv*/) {
                     if (r.count_) {
                         r.first_.label_[sizeof(r.first_.label_) - 1] = '\0';
                         const bool timer = r.first_.kind_ == ClockKind::Timer;
-                        auto what = std::make_shared<TextWidget>(r.first_.label_[0] ? std::string(r.first_.label_) : tr(timer ? "Time's up" : "Alarm"), 24.0f);
-                        what->setColor(Color{1.0f, 0.86f, 0.5f, 1.0f});
+                        auto what = std::make_shared<TextWidget>(r.first_.label_[0] ? std::string(r.first_.label_) : tr(timer ? "Time's up" : "Alarm"), textSize(TextRole::LargeTitle));
+                        what->setColor(kAlarm);
                         auto button = [&](const std::string& text, ClockAction a) {
-                            auto b = std::make_shared<ButtonWidget>(std::make_shared<TextWidget>(text, 16.0f), [&xbus, id = r.first_.id_, a] {
+                            auto b = std::make_shared<ButtonWidget>(std::make_shared<TextWidget>(text, textSize(TextRole::Subtitle)), [&xbus, id = r.first_.id_, a] {
                                 const ClockAct q{id, a};
                                 xbus.Call("com.freebsdx.Clock", static_cast<uint32_t>(ClockOpcode::Act), {reinterpret_cast<const uint8_t*>(&q), sizeof(q)}, nullptr);
                             });
