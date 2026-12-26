@@ -217,7 +217,7 @@ int main(int /*argc*/, char** /*argv*/) {
     // ── Lifted: the name, the picture, the password ───────────────────────────
     lk->small_clock = text(currentTime(), textSize(TextRole::Title), kSoft);
     lk->password = std::make_shared<Password>([lk = lk.get()](const std::string& pw) { if (lk->unlock) lk->unlock(pw); });
-    auto name = text(fullName(), 28.0f);
+    auto name = text(fullName(), textSize(TextRole::Display));
     auto auth = std::make_shared<FlexColumn>(Widgets{face(currentUser(), fullName(), 168), std::make_shared<Spacer>(0, 6), name, text(tr("Locked"), textSize(TextRole::Subtitle), kSoft),
                                                      std::make_shared<Spacer>(0, 14), lk->password->all});
     auth->setGap(6.0f);
