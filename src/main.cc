@@ -344,7 +344,7 @@ int main(int /*argc*/, char** /*argv*/) {
                     NetworkStatus n{};
                     std::memcpy(&n, m.payload_, sizeof(n));
                     const int dbm = n.signal_strength_;
-                    lk->wifi->setText(!n.is_connected_ ? "" : !n.wifi_ ? ICON_NETWORK : dbm >= -55 ? ICON_WIFI : dbm >= -67 ? ICON_WIFI_3 : dbm >= -78 ? ICON_WIFI_2 : ICON_WIFI_1);
+                    lk->wifi->setText(!n.is_connected_ ? "" : !n.wifi_ ? ICON_NETWORK : fbx::shared::iconAt(ICON_WIFI, dbm >= -55 ? 1.0 : dbm >= -67 ? 0.67 : dbm >= -78 ? 0.34 : 0.0));
                     lk->wifi->setAccessibilityLabel(tr(n.is_connected_ ? "Connected" : "Not connected"));
                     XApplication::requestFrame();
                 });
