@@ -270,6 +270,7 @@ int main(int /*argc*/, char** /*argv*/) {
         return false;
     });
 
+    XApplication::setMayRest();
     return XApplication::Run(root, "/tmp/freebsdx.sock",
                               /*sandboxed=*/false, /*is_shell=*/true,
         [lk, wallpaper_slot](XBusClient& xbus) {
@@ -364,19 +365,22 @@ int main(int /*argc*/, char** /*argv*/) {
             how();
 
             // Once a second, on the UI thread: the clock, the wait, lowering when left alone.
+            // (Drawn again only when one of them changed something, as the sign-in screen.)
             std::thread([lk, how] {
                 for (int n = 1;; ++n) {
                     std::this_thread::sleep_for(std::chrono::seconds(1));
                     XApplication::post([lk, how, n] {
+                        bool changed = lk->password->waiting();   // (its last second, too)
                         if (const std::string t = currentTime(); t != lk->clock->text()) {
                             lk->clock->setText(t);
                             lk->small_clock->setText(t);
                             lk->date->setText(currentDate());
+                            changed = true;
                         }
                         lk->password->second();
                         if (lk->lifted && !lk->password->waiting() && ++lk->idle >= 60 && lk->password->field->text().empty()) lk->lower();
-                        if (n % 30 == 0) how();
-                        XApplication::requestFrame();
+                        if (n % 30 == 0) how();   // (it's drawn when its answer comes)
+                        if (changed) XApplication::requestFrame();
                     });
                 }
             }).detach();
