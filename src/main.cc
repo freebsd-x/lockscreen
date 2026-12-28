@@ -22,6 +22,7 @@
 #include "xkit/sign_in.h"
 #include "shared/icons.h"
 #include "shared/protocol.h"
+#include <atomic>
 #include <memory>
 #include <string>
 #include <cstring>
@@ -122,6 +123,8 @@ static void step(Grid& grid, std::vector<Drop>& drops, std::mt19937& rng) {
     }
 }
 
+static std::atomic<bool> g_dark{false};     // the display is: it doesn't rain for nobody
+
 static void start(std::shared_ptr<Grid> grid) {
     auto rng = std::make_shared<std::mt19937>(std::random_device{}());
     auto drops = std::make_shared<std::vector<Drop>>();
@@ -130,7 +133,8 @@ static void start(std::shared_ptr<Grid> grid) {
     for (int c = 0; c < kCols; ++c) drops->push_back({head(*rng), speed(*rng), trail(*rng)});
     std::thread([grid, drops, rng] {
         while (true) {
-            std::this_thread::sleep_for(std::chrono::milliseconds(100));
+            std::this_thread::sleep_for(std::chrono::milliseconds(g_dark ? 500 : 100));
+            if (g_dark) continue;
             XApplication::post([grid, drops, rng] { step(*grid, *drops, *rng); });
         }
     }).detach();
@@ -270,6 +274,9 @@ int main(int /*argc*/, char** /*argv*/) {
         return false;
     });
 
+    // Told when the display is dark, all night maybe: nothing is laid out or drawn then, and all
+    // as it is by now once it's lit.
+    XApplication::setOnShown([](bool shown) { rain::g_dark = !shown; });
     XApplication::setMayRest();
     return XApplication::Run(root, "/tmp/freebsdx.sock",
                               /*sandboxed=*/false, /*is_shell=*/true,
