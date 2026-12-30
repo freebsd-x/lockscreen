@@ -8,6 +8,9 @@
 //
 // Authentication: sends LockOpcode::Unlock with the current username + typed
 // password; the compositor calls pam_authenticate() and responds with LockState.
+// Or a PIN (xserver/pin.h), where one's set and may be tried now: LockOpcode::UnlockPin,
+// sent once all its digits are typed (no Enter needed); when it may not (after a restart,
+// 5 wrong ones, a week), the password, saying why.
 // On success (LockState.locked_ == 0), the app exits cleanly.
 //
 // First a curtain: the time, the date, and how the computer is (Wi-Fi, battery, how
@@ -22,6 +25,7 @@
 #include "xkit/sign_in.h"
 #include "shared/icons.h"
 #include "shared/protocol.h"
+#include "xserver/pin.h"
 #include <atomic>
 #include <memory>
 #include <string>
@@ -155,6 +159,10 @@ struct Lock {
     std::shared_ptr<FlexColumn> ring_col;
     std::shared_ptr<Password> password;
     std::function<void(const std::string&)> unlock;   // (set once connected)
+    std::function<void(const std::string&)> try_pin;  // (an empty one asks: may one be tried?)
+    std::shared_ptr<ButtonWidget> other_way;          // "Use my password instead", and back
+    unsigned pin_digits = 0;   // the PIN's, while it's the PIN that's asked for; 0: the password
+    unsigned may_digits = 0;   // ... and while one may be tried at all (the way back to it)
     bool lifted = false;
     int idle = 0;   // seconds lifted with nothing typed
 
@@ -165,12 +173,45 @@ struct Lock {
             for (auto& w : {auth, sleep}) w->setVisibility(true);
         }
         idle = 0;
+        if (try_pin && !lifted_asked) { lifted_asked = true; try_pin(""); }
         if (first_char > 0) password->field->setText(password->field->text() + std::string(1, static_cast<char>(first_char)));
         password->field->focus();
         XApplication::requestFrame();
     }
+    // The PIN asked for (digits > 0) or the password; the field and the other way's button
+    // to match.
+    // (keep: what's typed stays, when the answer to "may a PIN be tried?" comes after a key.)
+    void usePin(unsigned digits, bool keep = false) {
+        pin_digits = digits;
+        if (!keep) password->field->setText("");
+        password->field->setPlaceholder(tr(digits ? "PIN" : "Password"));
+        other_way->setText(tr(digits ? "Use my password instead" : "Use my PIN instead"));
+        other_way->setVisibility(may_digits > 0);
+        XApplication::requestFrame();
+    }
+    // xsessiond's answer, asked or tried (pin.h's numbers).
+    void pinAnswer(int32_t r, bool tried) {
+        namespace pn = fbx::xserver::pin;
+        if (const unsigned d = pn::digitsOf(r)) {
+            may_digits = d;
+            if (!tried) {
+                usePin(d, true);
+                // Typed already, all of it (a quick hand, before the answer): tried now.
+                if (const std::string t = password->field->text(); t.size() == d && pn::valid(t) && try_pin) try_pin(t);
+            }
+            return;
+        }
+        if (tried && r == pn::kWrong) { password->refused(tr("That PIN isn't right"), 0); return; }
+        const pn::Verdict v = pn::fromAnswer(r);
+        if (v.may == pn::May::Wait) { password->refused(tr("That PIN isn't right"), v.wait_s); return; }
+        may_digits = 0;
+        usePin(0);
+        if (const char* why = pn::why(v.may); *why) password->say(tr(why));
+    }
+    bool lifted_asked = false;   // (asked once each time it's lifted)
     void lower() {
         lifted = false;
+        lifted_asked = false;
         password->clear();
         for (auto& w : {curtain, curtain_hit, status}) w->setVisibility(true);
         for (auto& w : {auth, sleep}) w->setVisibility(false);
@@ -220,10 +261,24 @@ int main(int /*argc*/, char** /*argv*/) {
 
     // ── Lifted: the name, the picture, the password ───────────────────────────
     lk->small_clock = text(currentTime(), textSize(TextRole::Title), kSoft);
-    lk->password = std::make_shared<Password>([lk = lk.get()](const std::string& pw) { if (lk->unlock) lk->unlock(pw); });
+    lk->password = std::make_shared<Password>([lk = lk.get()](const std::string& pw) {
+        // Enter: the PIN, if that's asked for and it's all digits; else the password.
+        if (lk->pin_digits && lk->try_pin && fbx::xserver::pin::valid(pw)) lk->try_pin(pw);
+        else if (lk->unlock) lk->unlock(pw);
+    });
+    // Once a PIN's digits are all typed, it's tried: no Enter needed.
+    lk->password->field->setOnChanged([lk = lk.get()](const std::string& t) {
+        if (lk->pin_digits && t.size() == lk->pin_digits && lk->try_pin && fbx::xserver::pin::valid(t) && !lk->password->waiting())
+            lk->try_pin(t);
+    });
+    lk->other_way = std::make_shared<ButtonWidget>(tr("Use my password instead"), [lk = lk.get()] {
+        lk->usePin(lk->pin_digits ? 0 : lk->may_digits);
+        lk->password->field->focus();
+    });
+    lk->other_way->setVisibility(false);
     auto name = text(fullName(), textSize(TextRole::Display));
     auto auth = std::make_shared<FlexColumn>(Widgets{face(currentUser(), fullName(), 168), std::make_shared<Spacer>(0, 6), name, text(tr("Locked"), textSize(TextRole::Subtitle), kSoft),
-                                                     std::make_shared<Spacer>(0, 14), lk->password->all});
+                                                     std::make_shared<Spacer>(0, 14), lk->password->all, lk->other_way});
     auth->setGap(6.0f);
     auth->setCrossAxisAlignment(CrossAxisAlignment::Center);
     auth->setMainAxisAlignment(MainAxisAlignment::Center);
@@ -404,6 +459,23 @@ int main(int /*argc*/, char** /*argv*/) {
                     wallpaper_slot->addChild(w);
                     rain::start(grid);
                 });
+
+            // The PIN, to the lock service (xsessiond checks it, and says when it may not be).
+            lk->try_pin = [&xbus, lk = lk.get()](const std::string& pin) {
+                LockAuthRequest req{};
+                std::strncpy(req.username_, currentUser(), sizeof(req.username_) - 1);
+                std::strncpy(req.password_, pin.c_str(), sizeof(req.password_) - 1);
+                const bool tried = !pin.empty();
+                xbus.Call("com.freebsdx.Lock", static_cast<uint32_t>(LockOpcode::UnlockPin),
+                          {reinterpret_cast<const uint8_t*>(&req), sizeof(req)}, [lk, tried](const XBusMessage& resp) {
+                    LockState st{};
+                    std::memcpy(&st, resp.payload_, sizeof(st));
+                    if (tried && st.locked_ == 0) ::_exit(0);   // (as for the password)
+                    lk->pinAnswer(st.pin_, tried);
+                });
+                ::explicit_bzero(req.password_, sizeof(req.password_));
+            };
+            if (lk->lifted && !lk->lifted_asked) { lk->lifted_asked = true; lk->try_pin(""); }
 
             // The password, to the lock service (PAM, and its wait after wrong ones).
             lk->unlock = [&xbus, lk = lk.get()](const std::string& pw) {
